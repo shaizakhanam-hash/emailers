@@ -1,0 +1,173 @@
+"use client";
+
+import { useState, useCallback } from "react";
+import Papa from "papaparse";
+import Link from "next/link";
+
+function normalizeHeader(h) {
+  const key = h.trim().toLowerCase();
+  if (["name", "candidate", "candidate name", "candidate_name"].includes(key)) return "name";
+  if (["email", "candidate email", "candidate_email", "e-mail"].includes(key)) return "email";
+  return key;
+}
+
+const emptyJob = {
+  title: "",
+  companyName: "",
+  location: "",
+  description: "",
+  replyToEmail: "",
+};
+
+export default function HomePage() {
+  const [job, setJob] = useState(emptyJob);
+  const [candidates, setCandidates] = useState([]);
+  const [fileName, setFileName] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [parseError, setParseError] = useState("");
+  const [sendState, setSendState] = useState({ status: "idle", message: "" });
+
+  const updateJob = (field, value) => setJob((prev) => ({ ...prev, [field]: value }));
+
+  const handleFile = useCallback((file) => {
+    if (!file) return;
+    setFileName(file.name);
+    setParseError("");
+
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      transformHeader: normalizeHeader,
+      complete: (results) => {
+        const rows = results.data
+          .map((row) => ({ name: (row.name || "").trim(), email: (row.email || "").trim() }))
+          .filter((r) => r.email);
+
+        if (rows.length === 0) {
+          setParseError("No valid rows found. Make sure your CSV has 'name' and 'email' columns.");
+          setCandidates([]);
+          return;
+        }
+        setCandidates(rows);
+      },
+      error: (err) => setParseError(err.message),
+    });
+  }, []);
+
+  const jobReady = job.title && job.companyName && job.description && job.replyToEmail;
+  const canSend = jobReady && candidates.length > 0;
+
+  const handleSend = async () => {
+    setSendState({ status: "sending", message: "" });
+    try {
+      const res = await fetch("/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job, candidates }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setSendState({ status: "error", message: data.error || "Send failed" });
+        return;
+      }
+
+      setSendState({
+        status: "success",
+        message: `Sent ${data.sent} email(s)${data.failedBatches ? ` — ${data.failedBatches} batch(es) failed` : ""}.`,
+      });
+    } catch (err) {
+      setSendState({ status: "error", message: err.message });
+    }
+  };
+
+  return (
+    <div className="shell">
+      <div className="topbar">
+        <div className="brand">
+          recruiter-mailer <strong>poc</strong>
+        </div>
+        <div className="nav">
+          <Link href="/" className="active">New Campaign</Link>
+          <Link href="/dashboard">Dashboard</Link>
+        </div>
+      </div>
+
+      <h1>Send a job outreach campaign</h1>
+      <p className="subtitle">
+        Fill in the role details, upload your candidate list, and send. Every email includes a
+        "Yes, I'm interested" button — clicks show up on the dashboard instantly.
+      </p>
+
+      <div className="panel">
+        <h2>1. Job details</h2>
+
+        <label>Job title</label>
+        <input type="text" value={job.title} onChange={(e) => updateJob("title", e.target.value)} placeholder="Senior Backend Engineer" />
+
+        <label>Company name</label>
+        <input type="text" value={job.companyName} onChange={(e) => updateJob("companyName", e.target.value)} placeholder="Acme Corp" />
+
+        <label>Location (optional)</label>
+        <input type="text" value={job.location} onChange={(e) => updateJob("location", e.target.value)} placeholder="Remote, or Bengaluru, India" />
+
+        <label>Job description &amp; details</label>
+        <textarea
+          value={job.description}
+          onChange={(e) => updateJob("description", e.target.value)}
+          placeholder="What the role involves, requirements, and why it's a good opportunity. Leave a blank line between paragraphs."
+          style={{ minHeight: 160 }}
+        />
+
+        <label>Where should candidate replies go?</label>
+        <input
+          type="text"
+          value={job.replyToEmail}
+          onChange={(e) => updateJob("replyToEmail", e.target.value)}
+          placeholder="hiring@yourcompany.com"
+        />
+        <p className="hint">
+          If a candidate hits "Reply" instead of the button, it lands here — in your normal inbox,
+          not in this dashboard. The dashboard tracks button clicks, opens, and deliveries.
+        </p>
+      </div>
+
+      <div className="panel">
+        <h2>2. Candidate list</h2>
+        <label
+          className={`dropzone${dragging ? " drag" : ""}`}
+          onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => { e.preventDefault(); setDragging(false); handleFile(e.dataTransfer.files?.[0]); }}
+        >
+          <input type="file" accept=".csv" onChange={(e) => handleFile(e.target.files?.[0])} />
+          {fileName ? (
+            <span>Loaded <strong>{fileName}</strong> — {candidates.length} candidate(s). Click to replace.</span>
+          ) : (
+            <span>Drag a CSV here, or click to browse. Columns: name, email</span>
+          )}
+        </label>
+        {parseError && <div className="status-msg err">{parseError}</div>}
+      </div>
+
+      <div className="panel">
+        <h2>3. Send</h2>
+        <p className="hint">
+          {canSend
+            ? `Ready to send ${candidates.length} email(s) for "${job.title}" at ${job.companyName}.`
+            : "Fill in the job details and upload a candidate list to enable sending."}
+        </p>
+        <button onClick={handleSend} disabled={!canSend || sendState.status === "sending"}>
+          {sendState.status === "sending" ? "Sending…" : `Send ${candidates.length || ""} email(s)`}
+        </button>
+
+        {sendState.status === "success" && (
+          <div className="status-msg ok">
+            {sendState.message} <Link href="/dashboard">View dashboard →</Link>
+          </div>
+        )}
+        {sendState.status === "error" && <div className="status-msg err">{sendState.message}</div>}
+      </div>
+    </div>
+  );
+}
